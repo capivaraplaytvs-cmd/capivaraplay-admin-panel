@@ -55,6 +55,20 @@
         <div class="hint">O APK é enviado em partes de até 40 MB. No aparelho, o app confere o arquivo e abre o instalador do Android; a pessoa confirma a instalação.</div>
       </div>
       <div class="card">
+        <div class="section-heading"><div><h2>Outros APKs e links diretos</h2><p>Publique APKs adicionais. Cada identificador gera um link permanente próprio.</p></div></div>
+        <div class="update-fields extra-apk-fields">
+          <label>Nome para identificar<input id="extraApkName" maxlength="60" placeholder="Ex.: StreamingFlix"></label>
+          <label>Identificador do link<input id="extraApkId" maxlength="40" pattern="[a-z0-9-]+" placeholder="Ex.: streamingflix" autocomplete="off"></label>
+          <label>Nome da versão<input id="extraApkVersionName" maxlength="40" placeholder="Ex.: 1.2.0"></label>
+          <label>Número da versão<input id="extraApkVersionCode" type="number" min="1" step="1" inputmode="numeric" placeholder="Ex.: 12"></label>
+        </div>
+        <label class="release-notes-label">O que mudou<textarea id="extraApkNotes" maxlength="5000" rows="3" placeholder="Notas da versão (opcional)"></textarea></label>
+        <div class="update-actions"><label class="upload primary">Enviar novo APK<input id="extraApkFile" type="file" accept=".apk,application/vnd.android.package-archive"></label></div>
+        <div id="extraApkStatus" class="status" role="status"></div>
+        <div id="extraApkList" class="extra-apk-list"></div>
+        <div class="hint">O ID é usado no endereço e deve conter somente letras minúsculas, números e hífens. Para atualizar um link existente, envie outro APK com o mesmo ID e salve. O limite é 20 APKs extras.</div>
+      </div>
+      <div class="card">
         <div class="section-heading"><div><h2>Endereços dos servidores</h2><p>Altera os endereços base usados pelo app CapivaraPlay Block.</p></div></div>
         <div class="server-grid">
           <label>Capivara Extreme<input id="srv_extreme" inputmode="url" placeholder="https://servidor.example"></label>

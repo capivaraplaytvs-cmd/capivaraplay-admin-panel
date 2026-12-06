@@ -11,6 +11,7 @@ const corsHeaders = {
 };
 
 type AppRelease = {
+  id?: unknown;
   versionCode?: unknown;
   sizeBytes?: unknown;
   sha256?: unknown;
@@ -45,7 +46,7 @@ function publicApiKey(): string {
   return Deno.env.get("SUPABASE_ANON_KEY") || "";
 }
 
-async function publishedRelease(base: string, apiKey: string): Promise<AppRelease | null> {
+async function publishedRelease(base: string, apiKey: string, appId: string): Promise<AppRelease | null> {
   const url = new URL(`${base}/rest/v1/remote_app_config`);
   url.searchParams.set("app_id", `eq.${APP_ID}`);
   url.searchParams.set("select", "config");
@@ -53,7 +54,12 @@ async function publishedRelease(base: string, apiKey: string): Promise<AppReleas
   if (!response.ok) throw new Error(`Config request failed (${response.status})`);
   const rows = await response.json();
   if (!Array.isArray(rows) || !rows[0]?.config || typeof rows[0].config !== "object") return null;
-  const release = rows[0].config.appUpdate;
+  const config = rows[0].config;
+  const release = !appId || appId === "capivaraplay"
+    ? config.appUpdate
+    : Array.isArray(config.appUpdates)
+    ? config.appUpdates.find((item: AppRelease) => String(item?.id || "") === appId)
+    : null;
   return release && typeof release === "object" ? release as AppRelease : null;
 }
 
@@ -159,13 +165,13 @@ function joinedApkStream(segments: Segment[]): ReadableStream<Uint8Array> {
   });
 }
 
-function downloadHeaders(total: number, sha256: unknown, range: { start: number; end: number } | null) {
+function downloadHeaders(total: number, sha256: unknown, range: { start: number; end: number } | null, filename: string) {
   const length = range ? range.end - range.start + 1 : total;
   const headers: Record<string, string> = {
     ...corsHeaders,
     "Accept-Ranges": "bytes",
     "Cache-Control": "no-store, no-cache, must-revalidate",
-    "Content-Disposition": 'attachment; filename="capivaraplay.apk"',
+    "Content-Disposition": `attachment; filename="${filename}"`,
     "Content-Length": String(length),
     "Content-Type": "application/vnd.android.package-archive",
     "X-Content-Type-Options": "nosniff",
@@ -182,10 +188,12 @@ Deno.serve(async (request) => {
   const base = (Deno.env.get("SUPABASE_URL") || "").replace(/\/+$/, "");
   const apiKey = publicApiKey();
   if (!base || !apiKey) return jsonResponse("Download service is not configured", 503);
+  const requestedApp = new URL(request.url).searchParams.get("app") || "";
+  if (requestedApp && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(requestedApp)) return jsonResponse("Invalid APK identifier", 400);
 
   let release: AppRelease | null;
   try {
-    release = await publishedRelease(base, apiKey);
+    release = await publishedRelease(base, apiKey, requestedApp);
   } catch {
     return jsonResponse("Could not read the published APK", 502);
   }
@@ -217,7 +225,8 @@ Deno.serve(async (request) => {
     return new Response(null, { status: 416, headers: { ...corsHeaders, "Accept-Ranges": "bytes", "Content-Range": `bytes */${total}` } });
   }
   const range = parsedRange;
-  const headers = downloadHeaders(total, release.sha256, range);
+  const filename = requestedApp && requestedApp !== "capivaraplay" ? `${requestedApp}.apk` : "capivaraplay.apk";
+  const headers = downloadHeaders(total, release.sha256, range, filename);
   const status = range ? 206 : 200;
   if (request.method === "HEAD") return new Response(null, { status, headers });
 
