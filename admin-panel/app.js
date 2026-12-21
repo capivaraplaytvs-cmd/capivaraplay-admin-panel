@@ -10,6 +10,7 @@
   let expiresAt = Number(sessionStorage.getItem("capivara_admin_expires_at")) || 0;
   let state = { banners: { mode: "rotate", selected: 0, items: [] }, servers: {} };
   let remoteConfig = {};
+  let configUpdatedAt = "";
   let pendingDeletes = [];
   const serverIds = ["srv_extreme", "srv_deluxe", "srv_lite"];
 
@@ -187,7 +188,9 @@
       });
       if (!Array.isArray(updated) || updated.length !== 1) throw new Error("A configuração mudou durante a atualização. Recarregue o painel.");
       source = cleaned;
+      rows[0].updated_at = updated[0].updated_at;
     }
+    configUpdatedAt = rows[0].updated_at || "";
     remoteConfig = { ...source };
     const items = Array.isArray(source.banners?.items) ? source.banners.items : [];
     const enabledItems = items.filter(item => item && item.enabled !== false && typeof item.url === "string");
@@ -207,12 +210,35 @@
     if (adminStatus !== true) throw new Error("Este usuário ainda não foi liberado como administrador. Adicione o UUID dele em app_panel_admins no Supabase.");
     await loadConfig(); loginCard.classList.add("hidden"); admin.classList.remove("hidden");
   }
+  async function optimizeBanner(file) {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      image.src = objectUrl;
+      await image.decode();
+      const scale = Math.min(1, 1920 / image.naturalWidth, 1080 / image.naturalHeight);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const context = canvas.getContext("2d");
+      if (!context) return file;
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/webp", 0.9));
+      if (!blob || blob.type !== "image/webp" || blob.size >= file.size) return file;
+      return new File([blob], file.name.replace(/\.[^.]*$/, "") + ".webp", { type: "image/webp" });
+    } catch (_) {
+      return file;
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
   async function upload(file) {
     if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size > 12 * 1024 * 1024) throw new Error("Escolha JPG, PNG ou WebP com até 12 MB.");
-    const ext = file.type === "image/jpeg" ? "jpg" : file.type.split("/")[1];
+    const optimized = await optimizeBanner(file);
+    const ext = optimized.type === "image/jpeg" ? "jpg" : optimized.type.split("/")[1];
     const objectName = `${crypto.randomUUID()}.${ext}`;
     const response = await authenticatedRequest(`/storage/v1/object/capivara-banners/${objectName}`, {
-      method: "POST", headers: { "Content-Type": file.type, "Cache-Control": "public, max-age=31536000", "x-upsert": "false" }, body: file,
+      method: "POST", headers: { "Content-Type": optimized.type, "Cache-Control": "public, max-age=31536000", "x-upsert": "false" }, body: optimized,
     });
     if (!response.ok) throw new Error(`Falha ao enviar imagem (${response.status}).`);
     return { id: objectName, name: file.name, enabled: true, url: `${base}/storage/v1/object/public/capivara-banners/${objectName}` };
@@ -252,7 +278,10 @@
       const enabledItems = state.banners.items.filter(item => item.enabled !== false);
       const selected = Math.min(Number($("fixedBanner").value) || 0, Math.max(0, enabledItems.length - 1));
       const config = { ...remoteConfig, banners: { mode: state.banners.mode, selected, fixedId: String(enabledItems[selected]?.id || ""), items: state.banners.items.map(item => ({ id: item.id, name: String(item.name || "Banner").slice(0, 120), url: item.url, enabled: item.enabled !== false })) }, servers };
-      await api("/rest/v1/remote_app_config?app_id=eq.capivaraplay-block", { method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify({ config, updated_at: new Date().toISOString() }) });
+      if (!configUpdatedAt) throw new Error("Recarregue o painel antes de salvar.");
+      const updated = await api("/rest/v1/remote_app_config?app_id=eq.capivaraplay-block&updated_at=eq." + encodeURIComponent(configUpdatedAt), { method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=representation" }, body: JSON.stringify({ config, updated_at: new Date().toISOString() }) });
+      if (!Array.isArray(updated) || updated.length !== 1) throw new Error("A configuração foi alterada em outra sessão. Recarregue o painel antes de salvar.");
+      configUpdatedAt = updated[0].updated_at;
       if (pendingDeletes.length) {
         await api("/storage/v1/object/capivara-banners", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prefixes: pendingDeletes }) });
         pendingDeletes = [];
