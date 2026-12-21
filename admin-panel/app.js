@@ -8,12 +8,9 @@
   let token = sessionStorage.getItem("capivara_admin_token") || "";
   let refreshToken = sessionStorage.getItem("capivara_admin_refresh_token") || "";
   let expiresAt = Number(sessionStorage.getItem("capivara_admin_expires_at")) || 0;
-  let state = { banners: { mode: "rotate", selected: 0, items: [] }, servers: {}, appUpdate: null, appUpdates: [] };
+  let state = { banners: { mode: "rotate", selected: 0, items: [] }, servers: {} };
+  let remoteConfig = {};
   let pendingDeletes = [];
-  let pendingUpdateCleanup = [];
-  let stagedUpdatePaths = [];
-  let stagedExtraUpdatePaths = {};
-  let apkUploadBusy = false;
   const serverIds = ["srv_extreme", "srv_deluxe", "srv_lite"];
 
   function message(target, text, error = false) {
@@ -157,60 +154,6 @@
     });
     fixed.value = String(selectedIndex);
     $("bannerMode").value = state.banners.mode === "fixed" ? "fixed" : "rotate";
-    renderUpdate();
-  }
-  function renderUpdate() {
-    const release = state.appUpdate;
-    $("currentUpdate").textContent = release
-      ? `Publicada: ${release.versionName} (código ${release.versionCode}) · ${(Number(release.sizeBytes) / 1024 / 1024).toFixed(1)} MB`
-      : "Nenhuma atualização publicada.";
-    $("removeUpdate").classList.toggle("hidden", !release);
-    const directUrl = base ? `${base}/functions/v1/capivaraplay-apk` : "";
-    $("directApkLink").value = directUrl;
-    $("copyDirectApk").disabled = !directUrl;
-    $("directApkHelp").textContent = release
-      ? `O link é fixo e já aponta para ${release.versionName}. Depois de enviar outra versão e salvar as alterações, este mesmo endereço baixará o APK novo como capivaraplay.apk.`
-      : "O endereço é fixo. Envie e publique o primeiro APK para ativar o download como capivaraplay.apk.";
-    if (release) {
-      $("updateVersionName").value = release.versionName || "";
-      $("updateVersionCode").value = String(release.versionCode || "");
-      $("updateNotes").value = release.notes || "";
-    }
-    renderExtraUpdates();
-  }
-  function renderExtraUpdates() {
-    const list = $("extraApkList");
-    if (!list) return;
-    list.replaceChildren();
-    (Array.isArray(state.appUpdates) ? state.appUpdates : []).forEach(release => {
-      const id = String(release.id || "");
-      if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(id)) return;
-      const card = document.createElement("article"); card.className = "extra-apk-item";
-      const heading = document.createElement("div"); heading.className = "extra-apk-heading";
-      const title = document.createElement("strong"); title.textContent = String(release.name || id);
-      const version = document.createElement("span"); version.textContent = `${release.versionName || "Versão"} · ${(Number(release.sizeBytes) / 1024 / 1024).toFixed(1)} MB`;
-      heading.append(title, version);
-      const linkLabel = document.createElement("label"); linkLabel.textContent = `Link direto · ID ${id}`;
-      const row = document.createElement("div"); row.className = "direct-apk-row";
-      const link = document.createElement("input"); link.type = "url"; link.readOnly = true; link.value = base ? `${base}/functions/v1/capivaraplay-apk?app=${encodeURIComponent(id)}` : "";
-      link.setAttribute("aria-label", `Link direto do APK ${id}`);
-      const actions = document.createElement("div"); actions.className = "extra-apk-actions";
-      const copy = document.createElement("button"); copy.type = "button"; copy.className = "quiet"; copy.textContent = "Copiar link"; copy.disabled = !link.value;
-      copy.addEventListener("click", async () => {
-        try { await navigator.clipboard.writeText(link.value); message($("extraApkStatus"), `Link de ${id} copiado.`); }
-        catch (_) { link.focus(); link.select(); message($("extraApkStatus"), "Link selecionado. Pressione Ctrl+C para copiar."); }
-      });
-      const remove = button("×", "Remover este APK", () => {
-        pendingUpdateCleanup.push(...updateObjectPaths(release), ...(stagedExtraUpdatePaths[id] || []));
-        delete stagedExtraUpdatePaths[id];
-        state.appUpdates = state.appUpdates.filter(item => String(item.id || "") !== id);
-        renderExtraUpdates(); message($("extraApkStatus"), `APK ${id} marcado para remoção. Clique em Salvar alterações para publicar.`);
-      }, true);
-      actions.append(copy, remove); row.append(link, actions); card.append(heading, linkLabel, row); list.append(card);
-    });
-  }
-  function updateObjectPaths(release) {
-    return Array.isArray(release?.parts) ? release.parts.map(part => String(part.path || "")).filter(Boolean) : [];
   }
   function button(text, title, action, danger = false) {
     const el = document.createElement("button"); el.type = "button"; el.className = `icon-button${danger ? " remove" : ""}`; el.textContent = text; el.title = title; el.setAttribute("aria-label", title); el.addEventListener("click", action); return el;
@@ -228,9 +171,24 @@
     renderBanners();
   }
   async function loadConfig() {
-    const rows = await api("/rest/v1/remote_app_config?app_id=eq.capivaraplay-block&select=config");
+    const rows = await api("/rest/v1/remote_app_config?app_id=eq.capivaraplay-block&select=config,updated_at");
     if (!Array.isArray(rows) || !rows[0]?.config) throw new Error("Configuração inicial não encontrada. Aplique a migração do Supabase primeiro.");
-    const source = rows[0].config;
+    let source = rows[0].config;
+    // Retire old APK metadata once, preserving other settings.
+    if (Object.prototype.hasOwnProperty.call(source, "appUpdate") || Object.prototype.hasOwnProperty.call(source, "appUpdates")) {
+      const cleaned = { ...source };
+      delete cleaned.appUpdate;
+      delete cleaned.appUpdates;
+      const timestamp = rows[0].updated_at;
+      if (!timestamp) throw new Error("Não foi possível verificar a versão da configuração. Recarregue o painel.");
+      const updated = await api("/rest/v1/remote_app_config?app_id=eq.capivaraplay-block&updated_at=eq." + encodeURIComponent(timestamp), {
+        method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+        body: JSON.stringify({ config: cleaned, updated_at: new Date().toISOString() }),
+      });
+      if (!Array.isArray(updated) || updated.length !== 1) throw new Error("A configuração mudou durante a atualização. Recarregue o painel.");
+      source = cleaned;
+    }
+    remoteConfig = { ...source };
     const items = Array.isArray(source.banners?.items) ? source.banners.items : [];
     const enabledItems = items.filter(item => item && item.enabled !== false && typeof item.url === "string");
     const oldSelectedIndex = Math.min(Number(source.banners?.selected) || 0, Math.max(0, items.length - 1));
@@ -240,8 +198,6 @@
     state = {
       banners: { mode: source.banners?.mode === "fixed" ? "fixed" : "rotate", selected: selectedIndex, fixedId, items: items.filter(item => item && typeof item.url === "string").slice(0, 30) },
       servers: source.servers && typeof source.servers === "object" ? source.servers : {},
-      appUpdate: source.appUpdate && typeof source.appUpdate === "object" ? source.appUpdate : null,
-      appUpdates: Array.isArray(source.appUpdates) ? source.appUpdates.filter(item => item && typeof item === "object" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(String(item.id || "")) && String(item.id) !== "capivaraplay").slice(0, 20) : [],
     };
     serverIds.forEach(id => { $(id).value = state.servers[id] || ""; });
     renderBanners();
@@ -261,78 +217,6 @@
     if (!response.ok) throw new Error(`Falha ao enviar imagem (${response.status}).`);
     return { id: objectName, name: file.name, enabled: true, url: `${base}/storage/v1/object/public/capivara-banners/${objectName}` };
   }
-  async function uploadApkFile(file, versionName, versionCode, notes, statusTarget) {
-    if (!file.name.toLowerCase().endsWith(".apk") || file.size < 4 || file.size > 180 * 1024 * 1024) throw new Error("Escolha um APK válido de até 180 MB.");
-    if (!versionName || versionName.length > 40 || !Number.isSafeInteger(versionCode) || versionCode < 1) throw new Error("Preencha nome e número inteiro da versão antes de enviar o APK.");
-    const header = new Uint8Array(await file.slice(0, 4).arrayBuffer());
-    if (header[0] !== 0x50 || header[1] !== 0x4b) throw new Error("O arquivo selecionado não parece ser um APK.");
-    const hashBytes = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-    const sha256 = [...new Uint8Array(hashBytes)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-    const releaseId = `${versionCode}-${crypto.randomUUID()}`;
-    const chunkSize = 40 * 1024 * 1024;
-    const parts = [];
-    const uploaded = [];
-    try {
-      const count = Math.ceil(file.size / chunkSize);
-      for (let index = 0; index < count; index++) {
-        const path = `${versionCode}/${releaseId}/part-${String(index + 1).padStart(2, "0")}.bin`;
-        const encodedPath = path.split("/").map(encodeURIComponent).join("/");
-        const chunk = file.slice(index * chunkSize, Math.min(file.size, (index + 1) * chunkSize), "application/octet-stream");
-        const response = await authenticatedRequest(`/storage/v1/object/capivara-updates/${encodedPath}`, {
-          method: "POST", headers: { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=31536000", "x-upsert": "false" }, body: chunk,
-        });
-        if (!response.ok) throw new Error(`Falha ao enviar parte ${index + 1} do APK (${response.status}). Confira a configuração de armazenamento do Supabase.`);
-        uploaded.push(path);
-        parts.push({ path, url: `${base}/storage/v1/object/public/capivara-updates/${encodedPath}` });
-        message(statusTarget, `Enviando APK: parte ${index + 1} de ${count}…`);
-      }
-    } catch (error) {
-      if (uploaded.length) await deleteUpdateObjects(uploaded).catch(() => {});
-      throw error;
-    }
-    return { release: { versionName, versionCode, notes: String(notes || "").trim().slice(0, 5000), sizeBytes: file.size, sha256, parts }, uploaded };
-  }
-  async function uploadUpdate(file) {
-    const versionName = $("updateVersionName").value.trim();
-    const versionCode = Number($("updateVersionCode").value);
-    const result = await uploadApkFile(file, versionName, versionCode, $("updateNotes").value, $("updateStatus"));
-    pendingUpdateCleanup.push(...updateObjectPaths(state.appUpdate), ...stagedUpdatePaths);
-    stagedUpdatePaths = result.uploaded;
-    state.appUpdate = result.release;
-    renderUpdate();
-  }
-  async function uploadExtraUpdate(file) {
-    const id = $("extraApkId").value.trim().toLowerCase();
-    const name = $("extraApkName").value.trim();
-    const versionName = $("extraApkVersionName").value.trim();
-    const versionCode = Number($("extraApkVersionCode").value);
-    if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(id) || id === "capivaraplay") throw new Error("Use um ID de letras minúsculas, números e hífens. O ID capivaraplay é reservado.");
-    if (!name || name.length > 60) throw new Error("Informe um nome para identificar este APK (até 60 caracteres).");
-    const existing = state.appUpdates.find(item => String(item.id || "") === id);
-    if (!existing && state.appUpdates.length >= 20) throw new Error("O painel permite no máximo 20 APKs extras.");
-    const result = await uploadApkFile(file, versionName, versionCode, $("extraApkNotes").value, $("extraApkStatus"));
-    pendingUpdateCleanup.push(...updateObjectPaths(existing), ...(stagedExtraUpdatePaths[id] || []));
-    stagedExtraUpdatePaths[id] = result.uploaded;
-    const next = { id, name, ...result.release };
-    state.appUpdates = existing ? state.appUpdates.map(item => String(item.id || "") === id ? next : item) : [...state.appUpdates, next];
-    $("extraApkName").value = ""; $("extraApkId").value = ""; $("extraApkVersionName").value = ""; $("extraApkVersionCode").value = ""; $("extraApkNotes").value = "";
-    renderExtraUpdates();
-  }
-  async function withApkUpload(input, target, task, successMessage) {
-    if (apkUploadBusy) return;
-    apkUploadBusy = true; input.disabled = true; $("save").disabled = true;
-    try { message(target, "Preparando o APK…"); await task(); message(target, successMessage); }
-    catch (error) { message(target, error.message, true); }
-    finally { input.disabled = false; apkUploadBusy = false; $("save").disabled = false; }
-  }
-  async function deleteUpdateObjects(paths) {
-    const unique = [...new Set(paths.filter(Boolean))];
-    if (!unique.length) return;
-    await api("/storage/v1/object/capivara-updates", {
-      method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prefixes: unique }),
-    });
-  }
-
   if (!isAdminConfigValid()) {
     showSetup("O painel está pronto. Para conectar, crie o projeto Supabase e configure SUPABASE_URL e SUPABASE_PUBLISHABLE_KEY nas variáveis do repositório GitHub. Instruções em admin-panel/README.md.");
     $("loginForm").querySelector("button").disabled = true;
@@ -354,32 +238,6 @@
     state.banners.fixedId = String(enabledItems[state.banners.selected]?.id || "");
     renderBanners();
   });
-  $("updateFile").addEventListener("change", event => {
-    const file = event.target.files?.[0]; event.target.value = ""; if (!file) return;
-    withApkUpload(event.target, $("updateStatus"), () => uploadUpdate(file), "APK enviado. Clique em Salvar alterações para publicar a atualização.");
-  });
-  $("extraApkFile").addEventListener("change", event => {
-    const file = event.target.files?.[0]; event.target.value = ""; if (!file) return;
-    withApkUpload(event.target, $("extraApkStatus"), () => uploadExtraUpdate(file), "APK enviado. Clique em Salvar alterações para publicar o link.");
-  });
-  $("copyDirectApk").addEventListener("click", async () => {
-    const input = $("directApkLink");
-    if (!input.value) return;
-    try {
-      await navigator.clipboard.writeText(input.value);
-      message($("directApkStatus"), "Link copiado.");
-    } catch (_) {
-      input.focus(); input.select();
-      message($("directApkStatus"), "Link selecionado. Pressione Ctrl+C para copiar.");
-    }
-  });
-  $("removeUpdate").addEventListener("click", () => {
-    pendingUpdateCleanup.push(...updateObjectPaths(state.appUpdate), ...stagedUpdatePaths);
-    stagedUpdatePaths = [];
-    state.appUpdate = null;
-    $("updateVersionName").value = ""; $("updateVersionCode").value = ""; $("updateNotes").value = "";
-    renderUpdate(); message($("updateStatus"), "Versão marcada para retirada. Clique em Salvar alterações para publicar.");
-  });
   $("bannerFile").addEventListener("change", async event => {
     const files = [...event.target.files]; event.target.value = ""; if (!files.length) return;
     const status = $("saveStatus"); message(status, "Enviando banners…");
@@ -393,16 +251,14 @@
       serverIds.forEach(id => { servers[id] = normalizeBaseUrl($(id).value); });
       const enabledItems = state.banners.items.filter(item => item.enabled !== false);
       const selected = Math.min(Number($("fixedBanner").value) || 0, Math.max(0, enabledItems.length - 1));
-      const config = { banners: { mode: state.banners.mode, selected, fixedId: String(enabledItems[selected]?.id || ""), items: state.banners.items.map(item => ({ id: item.id, name: String(item.name || "Banner").slice(0, 120), url: item.url, enabled: item.enabled !== false })) }, servers, appUpdate: state.appUpdate, appUpdates: state.appUpdates.slice(0, 20) };
+      const config = { ...remoteConfig, banners: { mode: state.banners.mode, selected, fixedId: String(enabledItems[selected]?.id || ""), items: state.banners.items.map(item => ({ id: item.id, name: String(item.name || "Banner").slice(0, 120), url: item.url, enabled: item.enabled !== false })) }, servers };
       await api("/rest/v1/remote_app_config?app_id=eq.capivaraplay-block", { method: "PATCH", headers: { "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify({ config, updated_at: new Date().toISOString() }) });
       if (pendingDeletes.length) {
         await api("/storage/v1/object/capivara-banners", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prefixes: pendingDeletes }) });
         pendingDeletes = [];
       }
-      let updateCleanupNotice = "";
-      try { await deleteUpdateObjects(pendingUpdateCleanup); pendingUpdateCleanup = []; stagedUpdatePaths = []; stagedExtraUpdatePaths = {}; }
-      catch (_) { updateCleanupNotice = " A versão anterior permaneceu guardada no armazenamento."; }
-      state = config; renderBanners(); message(status, `Alterações publicadas. O app atualizará a configuração ao abrir ou voltar para primeiro plano.${updateCleanupNotice}`);
+      remoteConfig = config;
+      state = config; renderBanners(); message(status, "Alterações de banners e servidores publicadas. O app sincroniza a configuração ao abrir ou voltar para primeiro plano.");
     } catch (error) { message(status, error.message, true); }
     finally { save.disabled = false; }
   });

@@ -1,12 +1,19 @@
 # Painel remoto CapivaraPlay
 
-O deploy está documentado no README do repositório. Configure `SUPABASE_URL` e `SUPABASE_PUBLISHABLE_KEY` como variáveis do GitHub Actions e publique usando o workflow **Deploy CapivaraPlay admin panel**.
+O painel administra os banners e os três endereços de servidor do CapivaraPlay Block. O login de administrador continua usando Supabase Auth.
 
-## Vários APKs e links diretos
+## Publicação
 
-Em **Outros APKs e links diretos**, informe um nome, um ID permanente (letras minúsculas, números e hífens), a versão e selecione o APK. O ID forma o endereço `https://<projeto>.supabase.co/functions/v1/capivaraplay-apk?app=<id>` e o arquivo será baixado com nome `<id>.apk`. Para atualizar um APK mantendo o mesmo endereço, envie a nova versão com o mesmo ID e clique em **Salvar alterações**. O painel permite até 20 APKs extras. O ID `capivaraplay` fica reservado ao link antigo, sem parâmetro.
+Configure SUPABASE_URL e SUPABASE_PUBLISHABLE_KEY em Settings → Secrets and variables → Actions → Variables no GitHub. Em Settings → Pages, selecione GitHub Actions. Execute o workflow Deploy CapivaraPlay admin panel.
 
-O campo **Atualização do aplicativo** continua sendo o APK usado pelo atualizador Android já existente. APKs adicionais são links de download direto; eles não passam a ser oferecidos automaticamente pelo atualizador do app.
+## Banners e servidores
 
-Depois de publicar as alterações do painel, publique também a função `capivaraplay-apk` atualizada no Supabase para habilitar a leitura do parâmetro `app`. O endereço antigo, sem parâmetro, continua baixando `capivaraplay.apk`.
+Envie imagens JPG, PNG ou WebP de até 12 MB. Escolha a exibição rotativa ou fixa, ordene os banners e salve as alterações. Informe os endereços base dos três servidores sem credenciais.
 
+O painel não envia nem distribui APKs. Os aplicativos devem ser distribuídos por outro serviço.
+
+## Desativação do download de APK
+
+A migração 202612070001_disable_apk_delivery.sql remove apenas os metadados de atualização da configuração pública. A função capivaraplay-apk deve ser implantada com o código deste repositório para responder HTTP 410 aos links antigos. Os arquivos existentes no Storage são preservados. A primeira entrada de um administrador no painel atualizado também remove os metadados antigos, caso ainda existam.
+
+A chave publishable é destinada a clientes públicos. Nunca use uma chave service_role ou sb_secret no painel ou no GitHub Pages.
